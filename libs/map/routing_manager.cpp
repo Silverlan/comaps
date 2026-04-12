@@ -26,6 +26,7 @@
 #include "platform/socket.hpp"
 
 #include "geometry/mercator.hpp"  // kPointEqualityEps
+#include "map/gpx_track_approximator.hpp"
 #include "geometry/simplification.hpp"
 
 #include "coding/file_reader.hpp"
@@ -841,7 +842,9 @@ void RoutingManager::AddRoutePoint(RouteMarkData && markData, bool reorderInterm
       routePoints.RemoveRoutePoint(mark->GetRoutePointType(), mark->GetIntermediateIndex());
   }
 
-  markData.m_isVisible = !markData.m_isMyPosition;
+  // Only override visibility if not explicitly hidden by caller (e.g. GPX intermediate waypoints).
+  if (markData.m_isVisible)
+    markData.m_isVisible = !markData.m_isMyPosition;
   routePoints.AddRoutePoint(std::move(markData));
 
   if (reorderIntermediatePoints)
@@ -1589,4 +1592,68 @@ void RoutingManager::SetSubroutesVisibility(bool visible)
 bool RoutingManager::IsSpeedCamLimitExceeded() const
 {
   return m_routingSession.IsSpeedCamLimitExceeded();
+}
+
+void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gpxLine)
+{
+  if (gpxLine.empty())
+  {
+    LOG(LWARNING, ("BuildRouteFromGpxTrack called with empty track"));
+    return;
+  }
+
+  // Ensure clean state — close any active route and clear all existing waypoints
+  // before building the GPX track route to prevent leftover state causing double routes.
+  CloseRouting(true /* removeRoutePoints */);
+
+  // Convert PointWithAltitude to plain m2::PointD.
+  // PointWithAltitude is implicitly convertible to m2::PointD so this is safe.
+  std::vector<m2::PointD> trackPts;
+  trackPts.reserve(gpxLine.size());
+  for (auto const & pt : gpxLine)
+    trackPts.push_back(pt);
+
+  gpx_routing::GpxApproximationParams params;
+  // TODO: read threshold from user settings when settings UI is added
+  params.m_deviationThresholdMeters = 35.0;
+  params.m_maxWaypoints = 100;
+
+  auto const approx = gpx_routing::ApproximateGpxTrack(trackPts, params);
+
+  if (approx.m_waypoints.size() < 2)
+  {
+    LOG(LWARNING, ("GPX approximation yielded too few waypoints, track size:", gpxLine.size()));
+    return;
+  }
+
+  LOG(LINFO, ("Building route from GPX track: waypoints:", approx.m_waypoints.size(),
+              "off-graph sections:", approx.m_offGraph.size()));
+
+  // Clear any existing route points.
+  RemoveRoutePoints();
+
+  // Add start.
+  RouteMarkData start;
+  start.m_pointType = RouteMarkType::Start;
+  start.m_position  = approx.m_waypoints.front();
+  AddRoutePoint(std::move(start));
+
+  // Add intermediates.
+  for (size_t i = 1; i + 1 < approx.m_waypoints.size(); ++i)
+  {
+    RouteMarkData mid;
+    mid.m_pointType         = RouteMarkType::Intermediate;
+    mid.m_intermediateIndex = i - 1;
+    mid.m_position          = approx.m_waypoints[i];
+    mid.m_isVisible         = false;  // hide intermediate GPX waypoints from the map
+    AddRoutePoint(std::move(mid), false /* reorderIntermediatePoints */);
+  }
+
+  // Add finish.
+  RouteMarkData finish;
+  finish.m_pointType = RouteMarkType::Finish;
+  finish.m_position  = approx.m_waypoints.back();
+  AddRoutePoint(std::move(finish));
+
+  BuildRoute();
 }

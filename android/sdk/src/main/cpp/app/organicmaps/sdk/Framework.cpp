@@ -1193,6 +1193,54 @@ JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeBuildRoute(JNIEn
   frm()->GetRoutingManager().BuildRoute();
 }
 
+JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeBuildRouteFromTrack(JNIEnv * env, jclass, jlong trackId, jboolean reversed)
+{
+  auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+  if (track == nullptr)
+  {
+    LOG(LWARNING, ("nativeBuildRouteFromTrack: track not found, id =", trackId));
+    return;
+  }
+  auto line = track->GetGeometry();
+  if (line.empty())
+  {
+    LOG(LWARNING, ("nativeBuildRouteFromTrack: track has no points, id =", trackId));
+    return;
+  }
+  if (reversed)
+    std::reverse(line.begin(), line.end());
+  frm()->GetRoutingManager().BuildRouteFromGpxTrack(line);
+}
+
+JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeShowTrackOnMap(JNIEnv * env, jclass, jlong trackId)
+{
+  auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+  if (track == nullptr)
+    return;
+  auto rect = track->GetLimitRect();
+  // Add 15% padding on each side so the track is not clipped at screen edges.
+  double const dx = rect.SizeX() * 0.15;
+  double const dy = rect.SizeY() * 0.15;
+  rect.Inflate(dx, dy);
+  frm()->ShowRect(rect, -1 /* maxScale */, true /* animation */);
+}
+
+JNIEXPORT jdoubleArray JNICALL Java_app_organicmaps_sdk_Framework_nativeGetTrackEndpoints(JNIEnv * env, jclass, jlong trackId)
+{
+  auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+  if (track == nullptr)
+    return nullptr;
+  auto const line = track->GetGeometry();
+  if (line.size() < 2)
+    return nullptr;
+  auto const startLL = mercator::ToLatLon(line.front());
+  auto const endLL   = mercator::ToLatLon(line.back());
+  jdoubleArray result = env->NewDoubleArray(4);
+  double buf[4] = { startLL.m_lat, startLL.m_lon, endLL.m_lat, endLL.m_lon };
+  env->SetDoubleArrayRegion(result, 0, 4, buf);
+  return result;
+}
+
 JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeRemoveRoute(JNIEnv * env, jclass)
 {
   frm()->GetRoutingManager().RemoveRoute(false /* deactivateFollowing */);

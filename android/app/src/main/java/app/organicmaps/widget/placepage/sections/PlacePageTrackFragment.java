@@ -9,7 +9,10 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
+import app.organicmaps.MwmActivity;
 import app.organicmaps.R;
+import app.organicmaps.sdk.Framework;
+import app.organicmaps.sdk.routing.RoutingController;
 import app.organicmaps.sdk.bookmarks.data.BookmarkManager;
 import app.organicmaps.sdk.bookmarks.data.ElevationInfo;
 import app.organicmaps.sdk.bookmarks.data.MapObject;
@@ -29,6 +32,11 @@ public class PlacePageTrackFragment extends Fragment
   private ElevationProfileViewRenderer mElevationProfileViewRenderer;
   private View mFrame;
   private View mElevationProfileView;
+  private View mNavigateButton;
+  private View mDirectionPickerLayout;
+  private View mNavigateHintText;
+  private boolean mTrackReversed = false;
+  private double[] mTrackEndpoints = null;
 
   @Nullable
   @Override
@@ -48,6 +56,22 @@ public class PlacePageTrackFragment extends Fragment
     mFrame = view;
     mElevationProfileView = mFrame.findViewById(R.id.elevation_profile);
     mElevationProfileViewRenderer.initialize(mElevationProfileView);
+    mNavigateButton = mFrame.findViewById(R.id.btn_navigate_track);
+    mNavigateButton.setOnClickListener(v -> {
+      if (mTrack != null)
+        enterDirectionPickerMode();
+    });
+
+    mDirectionPickerLayout = mFrame.findViewById(R.id.layout_direction_picker);
+    mNavigateHintText = mFrame.findViewById(R.id.text_navigate_hint);
+    mFrame.findViewById(R.id.btn_swap_direction).setOnClickListener(v -> {
+      mTrackReversed = !mTrackReversed;
+      zoomToCurrentDestination();
+    });
+    mFrame.findViewById(R.id.btn_confirm_direction).setOnClickListener(v -> {
+      exitDirectionPickerMode();
+      startTrackNavigation();
+    });
   }
 
   @Override
@@ -66,12 +90,61 @@ public class PlacePageTrackFragment extends Fragment
     BookmarkManager.INSTANCE.setElevationActivePointChangedListener(null);
     BookmarkManager.INSTANCE.setElevationCurrentPositionChangedListener(null);
     mViewModel.getMapObject().removeObserver(this);
+    exitDirectionPickerMode();
   }
 
   @Override
   public void onDestroy()
   {
     super.onDestroy();
+  }
+
+  private void enterDirectionPickerMode()
+  {
+    mTrackReversed = false;
+    double[] endpoints = Framework.nativeGetTrackEndpoints(mTrack.getTrackId());
+    if (endpoints == null)
+      return;
+
+    // Store endpoints for swap/confirm
+    mTrackEndpoints = endpoints;
+
+    // Switch UI: hide navigate button, show hint + swap+confirm
+    mNavigateButton.setVisibility(android.view.View.GONE);
+    mNavigateHintText.setVisibility(android.view.View.VISIBLE);
+    mDirectionPickerLayout.setVisibility(android.view.View.VISIBLE);
+
+    // Zoom map to current destination end — post delayed so the place page
+    // UI has finished updating before we move the map camera.
+    mFrame.postDelayed(this::zoomToCurrentDestination, 300);
+  }
+
+  private void zoomToCurrentDestination()
+  {
+    if (mTrackEndpoints == null)
+      return;
+    double destLat = mTrackReversed ? mTrackEndpoints[0] : mTrackEndpoints[2];
+    double destLon = mTrackReversed ? mTrackEndpoints[1] : mTrackEndpoints[3];
+    Framework.nativeZoomToPoint(destLat, destLon, 14, true);
+  }
+
+  private void exitDirectionPickerMode()
+  {
+    mDirectionPickerLayout.setVisibility(android.view.View.GONE);
+    mNavigateHintText.setVisibility(android.view.View.GONE);
+    mNavigateButton.setVisibility(android.view.View.VISIBLE);
+    mTrackEndpoints = null;
+  }
+
+  private void startTrackNavigation()
+  {
+    final long trackId = mTrack.getTrackId();
+    Framework.nativeBuildRouteFromTrack(trackId, mTrackReversed);
+    RoutingController.get().buildRouteFromTrack();
+    if (requireActivity() instanceof MwmActivity)
+      ((MwmActivity) requireActivity()).closePlacePage();
+    // Delay zoom so the place page close animation finishes first.
+    mFrame.postDelayed(() -> Framework.nativeShowTrackOnMap(trackId), 400);
   }
 
   @Override

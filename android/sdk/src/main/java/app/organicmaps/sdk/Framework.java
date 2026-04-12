@@ -191,6 +191,9 @@ public class Framework
   public static native void nativeCloseRouting();
 
   public static native void nativeBuildRoute();
+  public static native void nativeBuildRouteFromTrack(long trackId, boolean reversed);
+  public static native void nativeShowTrackOnMap(long trackId);
+  public static native double[] nativeGetTrackEndpoints(long trackId);
 
   public static native void nativeRemoveRoute();
 

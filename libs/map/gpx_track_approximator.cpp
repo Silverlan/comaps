@@ -1,0 +1,225 @@
+#include "map/gpx_track_approximator.hpp"
+
+#include "geometry/mercator.hpp"
+#include "geometry/point2d.hpp"
+
+#include "base/logging.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace gpx_routing
+{
+namespace
+{
+
+std::vector<double> BuildCumulativeLengths(std::vector<m2::PointD> const & pts)
+{
+  std::vector<double> lens(pts.size(), 0.0);
+  for (size_t i = 1; i < pts.size(); ++i)
+    lens[i] = lens[i - 1] + mercator::DistanceOnEarth(pts[i - 1], pts[i]);
+  return lens;
+}
+
+size_t PointAtLength(std::vector<double> const & lens, double targetLen)
+{
+  auto it = std::lower_bound(lens.begin(), lens.end(), targetLen);
+  if (it == lens.end())
+    return lens.size() - 1;
+  if (it == lens.begin())
+    return 0;
+  auto prev = std::prev(it);
+  return (targetLen - *prev < *it - targetLen)
+       ? static_cast<size_t>(std::distance(lens.begin(), prev))
+       : static_cast<size_t>(std::distance(lens.begin(), it));
+}
+
+std::pair<double, size_t> MaxDeviation(std::vector<m2::PointD> const & pts,
+                                       size_t startIdx, size_t endIdx)
+{
+  double maxDev = 0.0;
+  size_t worstIdx = startIdx;
+
+  m2::PointD const a = pts[startIdx];
+  m2::PointD const b = pts[endIdx];
+  m2::PointD const ab = b - a;
+  double const abLen2 = ab.SquaredLength();
+
+  for (size_t i = startIdx + 1; i < endIdx; ++i)
+  {
+    double d;
+    if (abLen2 < 1e-18)
+    {
+      d = mercator::DistanceOnEarth(a, pts[i]);
+    }
+    else
+    {
+      m2::PointD const ap = pts[i] - a;
+      double const t = std::clamp(m2::DotProduct(ap, ab) / abLen2, 0.0, 1.0);
+      m2::PointD const proj = a + ab * t;
+      d = mercator::DistanceOnEarth(proj, pts[i]);
+    }
+    if (d > maxDev)
+    {
+      maxDev = d;
+      worstIdx = i;
+    }
+  }
+  return {maxDev, worstIdx};
+}
+
+void Refine(std::vector<m2::PointD> const & track,
+            std::vector<double> const & lens,
+            size_t startIdx, size_t endIdx,
+            GpxApproximationParams const & params,
+            size_t budget,
+            std::vector<size_t> & waypointIndices,
+            std::vector<OffGraphSection> & offGraph)
+{
+  if (endIdx <= startIdx + 1 || budget == 0)
+    return;
+
+  auto const [dev, worstIdx] = MaxDeviation(track, startIdx, endIdx);
+  if (dev <= params.m_deviationThresholdMeters)
+    return;
+
+  double const midLen = (lens[startIdx] + lens[endIdx]) * 0.5;
+  size_t const midIdx = PointAtLength(lens, midLen);
+
+  if (midIdx == startIdx || midIdx == endIdx)
+  {
+    offGraph.push_back({startIdx, endIdx});
+    return;
+  }
+
+  waypointIndices.push_back(midIdx);
+
+  // Split remaining budget proportionally by sub-segment length.
+  double const leftLen  = lens[midIdx] - lens[startIdx];
+  double const rightLen = lens[endIdx] - lens[midIdx];
+  double const total    = leftLen + rightLen;
+  size_t const remaining = budget - 1;
+  size_t const leftBudget = (total > 0.0)
+      ? static_cast<size_t>(std::round(remaining * leftLen / total))
+      : remaining / 2;
+  size_t const rightBudget = remaining - leftBudget;
+
+  Refine(track, lens, startIdx, midIdx, params, leftBudget,  waypointIndices, offGraph);
+  Refine(track, lens, midIdx,   endIdx, params, rightBudget, waypointIndices, offGraph);
+}
+
+}  // namespace
+
+// Computes total curvature of a track section as the sum of absolute bearing
+// changes between consecutive points (in radians). Straight = 0, zigzag = large.
+double SectionCurvature(std::vector<m2::PointD> const & pts, size_t startIdx, size_t endIdx)
+{
+  double curvature = 0.0;
+  for (size_t i = startIdx + 1; i + 1 < endIdx; ++i)
+  {
+    m2::PointD const v1 = pts[i]     - pts[i - 1];
+    m2::PointD const v2 = pts[i + 1] - pts[i];
+    double const len1 = v1.Length();
+    double const len2 = v2.Length();
+    if (len1 < 1e-10 || len2 < 1e-10)
+      continue;
+    double const cosAngle = std::clamp(m2::DotProduct(v1, v2) / (len1 * len2), -1.0, 1.0);
+    curvature += std::acos(cosAngle);
+  }
+  return curvature;
+}
+
+
+GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track,
+                                            GpxApproximationParams const & params)
+{
+  GpxApproximationResult result;
+
+  if (track.size() < 2)
+  {
+    LOG(LWARNING, ("GPX track too short to approximate, size:", track.size()));
+    return result;
+  }
+
+  auto const lens = BuildCumulativeLengths(track);
+  double const totalLen = lens.back();
+
+  // Dynamic waypoint budget: scales with track length (1.5 waypoints per km),
+  // clamped between 20 and 200. Caller can override with explicit non-zero value.
+  size_t const maxWaypoints = (params.m_maxWaypoints > 0)
+      ? params.m_maxWaypoints
+      : static_cast<size_t>(std::max(20.0, totalLen / 1000.0 * 1.5));
+
+  // Dynamic deviation threshold: 20m for short tracks, up to 50m for 100km+ tracks.
+  double const deviationThreshold = (params.m_deviationThresholdMeters > 0.0)
+      ? params.m_deviationThresholdMeters
+      : std::clamp(20.0 + (totalLen / 100000.0) * 30.0, 20.0, 50.0);
+
+  GpxApproximationParams adjustedParams = params;
+  adjustedParams.m_maxWaypoints = maxWaypoints;
+  adjustedParams.m_deviationThresholdMeters = deviationThreshold;
+
+  // Phase 1: seed at 0%, 25%, 50%, 75%, 100% by arc length.
+  std::vector<size_t> waypointIndices;
+  waypointIndices.push_back(0);
+  for (double frac : {0.25, 0.50, 0.75})
+    waypointIndices.push_back(PointAtLength(lens, frac * totalLen));
+  waypointIndices.push_back(track.size() - 1);
+
+  waypointIndices.erase(std::unique(waypointIndices.begin(), waypointIndices.end()),
+                        waypointIndices.end());
+
+  // Phase 2: adaptive refinement.
+  // Budget is distributed by (length x curvature) weight so curvy segments
+  // get proportionally more waypoints than straight ones.
+  std::vector<OffGraphSection> offGraph;
+  std::vector<size_t> seeds = waypointIndices;
+
+  size_t const refineBudget = (maxWaypoints > waypointIndices.size())
+      ? maxWaypoints - waypointIndices.size()
+      : 0;
+
+  // Pre-compute per-segment weights.
+  std::vector<double> segWeights;
+  segWeights.reserve(seeds.size() - 1);
+  double totalWeight = 0.0;
+  for (size_t i = 0; i + 1 < seeds.size(); ++i)
+  {
+    double const segLen  = lens[seeds[i + 1]] - lens[seeds[i]];
+    double const segCurv = SectionCurvature(track, seeds[i], seeds[i + 1]);
+    double const w = segLen * (1.0 + segCurv);
+    segWeights.push_back(w);
+    totalWeight += w;
+  }
+  if (totalWeight < 1e-10)
+    totalWeight = 1.0;
+
+  for (size_t i = 0; i + 1 < seeds.size(); ++i)
+  {
+    size_t const segBudget = static_cast<size_t>(
+        std::round(static_cast<double>(refineBudget) * segWeights[i] / totalWeight));
+    Refine(track, lens, seeds[i], seeds[i + 1], adjustedParams, segBudget,
+           waypointIndices, offGraph);
+  }
+
+  std::sort(waypointIndices.begin(), waypointIndices.end());
+  waypointIndices.erase(std::unique(waypointIndices.begin(), waypointIndices.end()),
+                        waypointIndices.end());
+
+  result.m_waypoints.reserve(waypointIndices.size());
+  for (size_t idx : waypointIndices)
+    result.m_waypoints.push_back(track[idx]);
+
+  result.m_offGraph = std::move(offGraph);
+
+  LOG(LINFO, ("GPX approximation: track points:", track.size(),
+              "waypoints:", result.m_waypoints.size(),
+              "max budget:", maxWaypoints,
+              "threshold:", deviationThreshold, "m",
+              "off-graph sections:", result.m_offGraph.size()));
+
+  return result;
+}
+
+}  // namespace gpx_routing

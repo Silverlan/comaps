@@ -994,4 +994,11 @@
     <string name="route_recalculating">Recalculating the route…</string>
     <string name="pref_openexternallinks_title">Automatically open third-party links</string>
     <string name="pref_openexternallinks_summary">Open third-party links in CoMaps by default</string>
+  <string name="navigate_track">Navigate Track</string>
+  <string name="navigate_track_hint">Direction Selection: Map zooms to the currently set destination end of the track. Use the button below to swap the direction.\n\nTrack Navigation only works if the track uses mapped roads or paths (off-road tracks not supported). Make sure to select the correct travel mode for the track (walking, cycling, car).</string>
+  <string name="navigate_track_direction_hint">Choose direction</string>
+  <string name="navigate_track_from">From:</string>
+  <string name="navigate_track_to">To:</string>
+  <string name="navigate_track_go">Go</string>
+  <string name="navigate_track_swap">Swap Direction</string>
 </resources>

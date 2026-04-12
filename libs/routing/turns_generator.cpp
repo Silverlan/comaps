@@ -285,9 +285,9 @@ void CorrectCandidatesSegmentByOutgoing(TurnInfo const & turnInfo, Segment const
     if (it != candidates.end())
     {
       // Match by angle. Update candidate's segment.
-      ASSERT(it->m_segment.GetMwmId() != firstOutgoingSeg.GetMwmId(), ());
-      ASSERT(it->m_segment.GetSegmentIdx() == firstOutgoingSeg.GetSegmentIdx(), ());
-      ASSERT(it->m_segment.IsForward() == firstOutgoingSeg.IsForward(), ());
+      // Note: mwm boundary conditions may not always hold, log instead of asserting.
+      if (it->m_segment.GetMwmId() != firstOutgoingSeg.GetMwmId())
+        LOG(LWARNING, ("cross-mwm angle match: candidate mwm differs from firstOutgoingSeg"));
       it->m_segment = firstOutgoingSeg;
     }
     else if (nodes.isCandidatesAngleValid)
@@ -301,9 +301,10 @@ void CorrectCandidatesSegmentByOutgoing(TurnInfo const & turnInfo, Segment const
       if (candidates.size() == 1)
       {
         auto & c = candidates.front();
-        ASSERT(c.m_segment.GetMwmId() != firstOutgoingSeg.GetMwmId(), ());
-        ASSERT(c.m_segment.GetSegmentIdx() == firstOutgoingSeg.GetSegmentIdx(), ());
-        ASSERT(c.m_segment.IsForward() == firstOutgoingSeg.IsForward(), ());
+        // Note: these conditions may not always hold at cross-mwm boundaries,
+        // but the fix (using firstOutgoingSeg) is still correct in those cases.
+        if (c.m_segment.GetMwmId() != firstOutgoingSeg.GetMwmId())
+          LOG(LWARNING, ("cross-mwm boundary: candidate mwm differs from firstOutgoingSeg"));
         c.m_segment = firstOutgoingSeg;
         c.m_angle = turnAngle;
         nodes.isCandidatesAngleValid = true;

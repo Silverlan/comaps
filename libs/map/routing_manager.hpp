@@ -223,6 +223,10 @@ public:
   bool CouldAddIntermediatePoint() const;
   bool IsMyPosition(RouteMarkType type, size_t intermediateIndex = 0);
 
+  // Converts a GPX track geometry into an optimized waypoint list and builds a route.
+  // Works with any saved Track, not just freshly imported ones.
+  void BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gpxLine);
+
   void SetRouterImpl(routing::RouterType type);
   void RemoveRoute(bool deactivateFollowing);
 
@@ -377,6 +381,8 @@ private:
   std::map<std::string, m2::PointF> m_transitSymbolSizes;
 
   TransitReadManager * m_transitReadManager = nullptr;
+  // off-graph sections: each pair is {startPtIdx, endPtIdx}
+
 
   DECLARE_THREAD_CHECKER(m_threadChecker);
 };

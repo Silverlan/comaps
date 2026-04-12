@@ -1,11 +1,73 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout
   xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:app="http://schemas.android.com/apk/res-auto"
   android:id="@+id/place_page_track_layout"
   android:layout_width="match_parent"
   android:layout_height="match_parent"
   android:orientation="vertical">
   <include layout="@layout/place_page_shadow_gap" />
+  <com.google.android.material.button.MaterialButton
+    android:id="@+id/btn_navigate_track"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="16dp"
+    android:layout_marginEnd="16dp"
+    android:layout_marginTop="8dp"
+    android:layout_marginBottom="8dp"
+    android:text="@string/navigate_track"
+    android:textAllCaps="true"
+    android:textColor="@android:color/white"
+    style="@style/Widget.MaterialComponents.Button"
+    app:cornerRadius="24dp"
+    app:backgroundTint="?colorPrimary" />
+
+  <com.google.android.material.textview.MaterialTextView
+    android:id="@+id/text_navigate_hint"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="16dp"
+    android:layout_marginEnd="16dp"
+    android:layout_marginTop="8dp"
+    android:text="@string/navigate_track_hint"
+    android:textSize="12sp"
+    android:visibility="gone"
+    android:textColor="?android:textColorSecondary" />
+
+  <LinearLayout
+    android:id="@+id/layout_direction_picker"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:layout_marginStart="16dp"
+    android:layout_marginEnd="16dp"
+    android:layout_marginTop="8dp"
+    android:layout_marginBottom="8dp"
+    android:visibility="gone">
+    <com.google.android.material.button.MaterialButton
+      android:id="@+id/btn_swap_direction"
+      android:layout_width="0dp"
+      android:layout_height="wrap_content"
+      android:layout_weight="1"
+      android:layout_marginEnd="8dp"
+      android:text="@string/navigate_track_swap"
+      android:textAllCaps="true"
+      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+      app:cornerRadius="24dp"
+      app:strokeColor="?colorPrimary"
+      android:textColor="?colorPrimary" />
+    <com.google.android.material.button.MaterialButton
+      android:id="@+id/btn_confirm_direction"
+      android:layout_width="0dp"
+      android:layout_height="wrap_content"
+      android:layout_weight="1"
+      android:text="@string/navigate_track_go"
+      android:textAllCaps="true"
+      android:textColor="@android:color/white"
+      style="@style/Widget.MaterialComponents.Button"
+      app:cornerRadius="24dp"
+      app:backgroundTint="?colorPrimary" />
+  </LinearLayout>
   <include
     android:id="@+id/elevation_profile"
     layout="@layout/elevation_profile_bottom_sheet" />

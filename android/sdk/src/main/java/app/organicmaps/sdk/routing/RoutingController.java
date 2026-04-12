@@ -314,6 +314,14 @@ public class RoutingController
     prepare(getStartPoint(), getEndPoint());
   }
 
+  public void buildRouteFromTrack()
+  {
+    // Waypoints are already set in C++ by Framework.nativeBuildRouteFromTrack().
+    // We just need to set state and show the routing UI without cancelling existing points.
+    setState(State.PREPARE);
+    showRoutePlan();
+  }
+
   public void prepare(@Nullable MapObject startPoint, @Nullable MapObject endPoint)
   {
     Logger.d(TAG, "prepare (" + (endPoint == null ? "route)" : "p2p)"));
