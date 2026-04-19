@@ -1718,8 +1718,7 @@ void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gp
     }
   }
 
-  LOG(LINFO, ("Building route from GPX track: waypoints:", approx.m_waypoints.size(),
-              "off-graph sections:", approx.m_offGraph.size()));
+  LOG(LINFO, ("Building route from GPX track: waypoints:", approx.m_waypoints.size()));
 
   RemoveRoutePoints();
 

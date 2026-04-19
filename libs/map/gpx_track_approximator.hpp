@@ -132,16 +132,9 @@ struct RoadSegmentIndex
   }
 };
 
-struct OffGraphSection
-{
-  size_t m_startPtIdx;
-  size_t m_endPtIdx;
-};
-
 struct GpxApproximationResult
 {
   std::vector<m2::PointD> m_waypoints;
-  std::vector<OffGraphSection> m_offGraph;
 };
 
 struct GpxApproximationParams

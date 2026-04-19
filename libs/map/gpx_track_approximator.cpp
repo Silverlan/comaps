@@ -72,8 +72,7 @@ void Refine(std::vector<m2::PointD> const & track,
             size_t startIdx, size_t endIdx,
             GpxApproximationParams const & params,
             size_t budget,
-            std::vector<size_t> & waypointIndices,
-            std::vector<OffGraphSection> & offGraph)
+            std::vector<size_t> & waypointIndices)
 {
   if (endIdx <= startIdx + 1 || budget == 0)
     return;
@@ -101,7 +100,6 @@ void Refine(std::vector<m2::PointD> const & track,
 
   if (midIdx == startIdx || midIdx == endIdx)
   {
-    offGraph.push_back({startIdx, endIdx});
     return;
   }
 
@@ -117,8 +115,8 @@ void Refine(std::vector<m2::PointD> const & track,
       : remaining / 2;
   size_t const rightBudget = remaining - leftBudget;
 
-  Refine(track, lens, startIdx, midIdx, params, leftBudget,  waypointIndices, offGraph);
-  Refine(track, lens, midIdx,   endIdx, params, rightBudget, waypointIndices, offGraph);
+  Refine(track, lens, startIdx, midIdx, params, leftBudget,  waypointIndices);
+  Refine(track, lens, midIdx,   endIdx, params, rightBudget, waypointIndices);
 }
 
 }  // namespace
@@ -223,7 +221,6 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
                         waypointIndices.end());
 
   // Phase 2: adaptive refinement with curvature-weighted budget.
-  std::vector<OffGraphSection> offGraph;
   std::vector<size_t> seeds = waypointIndices;
 
   size_t const refineBudget = (maxWaypoints > waypointIndices.size())
@@ -248,7 +245,7 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
     size_t const segBudget = static_cast<size_t>(
         std::round(static_cast<double>(refineBudget) * segWeights[i] / totalWeight));
     Refine(track, lens, seeds[i], seeds[i + 1], adjustedParams, segBudget,
-           waypointIndices, offGraph);
+           waypointIndices);
   }
 
   std::sort(waypointIndices.begin(), waypointIndices.end());
@@ -319,13 +316,10 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
     result.m_waypoints = std::move(deduped);
   }
 
-  result.m_offGraph = std::move(offGraph);
-
   LOG(LINFO, ("GPX approximation: track points:", track.size(),
               "waypoints:", result.m_waypoints.size(),
               "max budget:", maxWaypoints,
-              "dynamic-threshold:", (params.m_segmentIndex != nullptr ? "yes" : "no"),
-              "off-graph sections:", result.m_offGraph.size()));
+              "dynamic-threshold:", (params.m_segmentIndex != nullptr ? "yes" : "no")));
 
   return result;
 }
