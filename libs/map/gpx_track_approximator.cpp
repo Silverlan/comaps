@@ -268,6 +268,38 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
   for (size_t idx : waypointIndices)
     result.m_waypoints.push_back(track[idx]);
 
+  // Same-road pruning: if three consecutive waypoints A, B, C all snap to
+  // the same OSM feature (road), B adds no routing value — the router will
+  // follow that road regardless. Remove B to free budget for turns/junctions.
+  // Uses a tight 60m search radius so only genuinely co-located points match.
+  if (adjustedParams.m_segmentIndex != nullptr && result.m_waypoints.size() > 3)
+  {
+    std::vector<m2::PointD> pruned;
+    pruned.reserve(result.m_waypoints.size());
+    pruned.push_back(result.m_waypoints.front());
+    for (size_t i = 1; i + 1 < result.m_waypoints.size(); ++i)
+    {
+      uint32_t const prev = adjustedParams.m_segmentIndex->NearestFeatureId(
+          result.m_waypoints[i - 1]);
+      uint32_t const cur  = adjustedParams.m_segmentIndex->NearestFeatureId(
+          result.m_waypoints[i]);
+      uint32_t const next = adjustedParams.m_segmentIndex->NearestFeatureId(
+          result.m_waypoints[i + 1]);
+      // Only prune if all three resolve to the same known feature.
+      bool const redundant = (prev != UINT32_MAX && cur != UINT32_MAX &&
+                              next != UINT32_MAX && prev == cur && cur == next);
+      if (!redundant)
+        pruned.push_back(result.m_waypoints[i]);
+    }
+    pruned.push_back(result.m_waypoints.back());
+    if (pruned.size() < result.m_waypoints.size())
+    {
+      LOG(LINFO, ("Same-road pruning removed",
+                  result.m_waypoints.size() - pruned.size(), "waypoints"));
+      result.m_waypoints = std::move(pruned);
+    }
+  }
+
   // Remove any waypoint that is within kPointEqualityEps (1e-7) of a
   // previously kept waypoint — not just consecutive pairs. The router's
   // BuildRoute() checks all pairs O(n²) and silently cancels on any match.

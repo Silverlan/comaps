@@ -15,7 +15,8 @@ struct RoadSegment
 {
   m2::PointD m_a;
   m2::PointD m_b;
-  uint8_t    m_rank = 0;  // ftypes::IsWayChecker::SearchRank
+  uint8_t    m_rank = 0;      // ftypes::IsWayChecker::SearchRank
+  uint32_t   m_featureId = 0; // OSM feature index for same-road detection
 };
 
 // Road segments and endpoints near the track.
@@ -51,6 +52,31 @@ struct RoadSegmentIndex
     case 7:                         return 50.0;
     default:                        return 20.0;
     }
+  }
+
+  // Returns feature ID of nearest segment, or UINT32_MAX if none found.
+  uint32_t NearestFeatureId(m2::PointD const & pt,
+                            double searchRadiusMeters = 60.0) const
+  {
+    if (m_segments.empty())
+      return UINT32_MAX;
+    double const xSearch = mercator::MetersToMercator(searchRadiusMeters);
+    double bestDist = std::numeric_limits<double>::max();
+    uint32_t bestId = UINT32_MAX;
+    for (auto const & seg : m_segments)
+    {
+      if (seg.m_a.x < pt.x - xSearch && seg.m_b.x < pt.x - xSearch) continue;
+      if (seg.m_a.x > pt.x + xSearch && seg.m_b.x > pt.x + xSearch) continue;
+      m2::PointD const ab = seg.m_b - seg.m_a;
+      double const len2   = ab.SquaredLength();
+      if (len2 < 1e-18) continue;
+      m2::PointD const ap = pt - seg.m_a;
+      double const t = std::clamp((ap.x * ab.x + ap.y * ab.y) / len2, 0.0, 1.0);
+      m2::PointD const proj = seg.m_a + ab * t;
+      double const dist = mercator::DistanceOnEarth(pt, proj);
+      if (dist < bestDist) { bestDist = dist; bestId = seg.m_featureId; }
+    }
+    return bestId;
   }
 
   // Returns rank of nearest segment within searchRadiusMeters. Default 3.

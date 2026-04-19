@@ -1661,7 +1661,7 @@ void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gp
         return;
       for (size_t i = 0; i + 1 < n; ++i)
       {
-        segmentIndex.m_segments.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), rank});
+        segmentIndex.m_segments.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), rank, ft.GetID().m_index});
         segmentIndex.m_endpoints.push_back(ft.GetPoint(i));
         segmentIndex.m_endpoints.push_back(ft.GetPoint(i + 1));
       }
