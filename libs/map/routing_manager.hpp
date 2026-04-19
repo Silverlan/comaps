@@ -381,6 +381,9 @@ private:
   std::map<std::string, m2::PointF> m_transitSymbolSizes;
 
   TransitReadManager * m_transitReadManager = nullptr;
+
+  // GPX track route flag — used to suppress router-type switching during build.
+  bool m_isGpxTrackRoute = false;
   // off-graph sections: each pair is {startPtIdx, endPtIdx}
 
 

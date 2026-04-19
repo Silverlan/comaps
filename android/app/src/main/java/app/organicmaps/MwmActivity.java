@@ -1743,6 +1743,8 @@ public class MwmActivity extends BaseMwmFragmentActivity
       return;
 
     closeSearchToolbar(true, true);
+
+
   }
 
   @Override

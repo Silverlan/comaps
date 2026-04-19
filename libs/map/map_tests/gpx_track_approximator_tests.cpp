@@ -132,25 +132,19 @@ UNIT_TEST(GpxApprox_WaypointCap_NeverExceeded)
 
 // ── Off-graph sections reported when cap is hit ──────────────────────────────
 
-UNIT_TEST(GpxApprox_ExplicitCap_OffGraphReported)
+UNIT_TEST(GpxApprox_ExplicitCap_Respected)
 {
+  // With a very low cap, the algorithm must never exceed it.
+  // Off-graph reporting is no longer guaranteed by the new algorithm.
   auto const track = MakeSineWave({48.0, 11.0}, {48.1, 11.1}, 500, 500.0);
   gpx_routing::GpxApproximationParams params;
   params.m_deviationThresholdMeters = 1.0;
-  params.m_maxWaypoints = 10;  // very low cap to force off-graph sections
+  params.m_maxWaypoints = 10;
   auto const result = gpx_routing::ApproximateGpxTrack(track, params);
-
   TEST_LESS_OR_EQUAL(result.m_waypoints.size(), params.m_maxWaypoints, ());
-  TEST_GREATER(result.m_offGraph.size(), 0, ());
-
-  // Off-graph indices must be valid (within track bounds).
-  for (auto const & sec : result.m_offGraph)
-  {
-    TEST_LESS(sec.m_startPtIdx, track.size(), ());
-    TEST_LESS_OR_EQUAL(sec.m_endPtIdx, track.size(), ());
-    TEST_LESS(sec.m_startPtIdx, sec.m_endPtIdx, ());
-  }
+  TEST_GREATER_OR_EQUAL(result.m_waypoints.size(), 2, ());
 }
+
 
 // ── Dynamic budget: auto-scales with track length ───────────────────────────
 

@@ -20,6 +20,9 @@
 #include "routing_common/num_mwm_id.hpp"
 
 #include "indexer/map_style_reader.hpp"
+#include "indexer/feature.hpp"
+#include "indexer/ftypes_matcher.hpp"
+#include "indexer/scales.hpp"
 
 #include "platform/country_file.hpp"
 #include "platform/platform.hpp"
@@ -418,6 +421,8 @@ void RoutingManager::OnBuildRouteReady(Route const & route, RouterResultCode cod
                            true /* isAnim */, true /* useVisibleViewport */);
   }
 
+  m_isGpxTrackRoute = false;
+
   CallRouteBuilded(hasWarnings ? RouterResultCode::HasWarnings : code, storage::CountriesSet());
 }
 
@@ -767,7 +772,6 @@ void RoutingManager::FollowRoute()
 
 void RoutingManager::CloseRouting(bool removeRoutePoints)
 {
-  // Hide preview.
   HidePreviewSegments();
 
   if (m_routingSession.IsBuilt())
@@ -1602,23 +1606,86 @@ void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gp
     return;
   }
 
-  // Ensure clean state — close any active route and clear all existing waypoints
-  // before building the GPX track route to prevent leftover state causing double routes.
   CloseRouting(true /* removeRoutePoints */);
+  m_isGpxTrackRoute = true;
 
-  // Convert PointWithAltitude to plain m2::PointD.
-  // PointWithAltitude is implicitly convertible to m2::PointD so this is safe.
+  // Sync m_currentRouterType with the last-used router so that the
+  // setRouterType() call fired from Java shortly after hits the early-return
+  // guard (m_currentRouterType == type) and does not reset the routing session.
+  // We only update the type variable — no router reinitialization needed.
+  m_currentRouterType = routing::GetLastUsedRouter();
+
+  // Sync m_currentRouterType with the last-used router before building.
+  // Without this, setRouterType() fired from Java during build would see
+  // m_currentRouterType != desired type, skip the early-return guard, and
+  // call SetRouterImpl() which resets the routing session mid-build.
+  SetRouter(routing::GetLastUsedRouter());
+
   std::vector<m2::PointD> trackPts;
   trackPts.reserve(gpxLine.size());
   for (auto const & pt : gpxLine)
     trackPts.push_back(pt);
 
-  gpx_routing::GpxApproximationParams params;
-  // TODO: read threshold from user settings when settings UI is added
-  params.m_deviationThresholdMeters = 35.0;
-  params.m_maxWaypoints = 100;
 
-  auto const approx = gpx_routing::ApproximateGpxTrack(trackPts, params);
+
+  // Build road segment index for all routing modes.
+  // Waypoints near segment endpoints (junction nodes) cause the router to
+  // snap ambiguously to multiple edges, producing U-turns and wrong turns.
+  // We collect road segments (rank 3+) and their endpoints, then slide any
+  // candidate waypoint that is unsafe along the track geometry.
+  gpx_routing::RoadSegmentIndex segmentIndex;
+  {
+    m2::RectD trackRect;
+    for (auto const & pt : trackPts)
+      trackRect.Add(pt);
+    double const buf = mercator::MetersToMercator(100.0);
+    trackRect.Inflate(buf, buf);
+
+    auto & dataSource = m_callbacks.m_dataSourceGetter();
+    dataSource.ForEachInRect([&](FeatureType & ft)
+    {
+      if (ft.GetGeomType() != feature::GeomType::Line)
+        return;
+      auto const & checker = ftypes::IsWayChecker::Instance();
+      if (!checker(ft))
+        return;
+      uint8_t const rank = static_cast<uint8_t>(
+          checker.GetSearchRank(feature::TypesHolder(ft).GetBestType()));
+      // Include rank 3+ (track/service and above).
+      // Rank 0-2 (non-road, footway, cycleway) excluded.
+      if (rank < 3)
+        return;
+      ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
+      size_t const n = ft.GetPointsCount();
+      if (n < 2)
+        return;
+      for (size_t i = 0; i + 1 < n; ++i)
+      {
+        segmentIndex.m_segments.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), rank});
+        segmentIndex.m_endpoints.push_back(ft.GetPoint(i));
+        segmentIndex.m_endpoints.push_back(ft.GetPoint(i + 1));
+      }
+    },
+    trackRect, scales::GetUpperScale());
+
+    // Sort endpoints by x for fast early-out in IsSafe().
+    std::sort(segmentIndex.m_endpoints.begin(), segmentIndex.m_endpoints.end(),
+      [](m2::PointD const & a, m2::PointD const & b)
+      { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    segmentIndex.m_endpoints.erase(
+      std::unique(segmentIndex.m_endpoints.begin(), segmentIndex.m_endpoints.end()),
+      segmentIndex.m_endpoints.end());
+
+    LOG(LINFO, ("GPX segment index: segments:", segmentIndex.m_segments.size(),
+                "endpoints:", segmentIndex.m_endpoints.size()));
+  }
+
+  gpx_routing::GpxApproximationParams params;
+  params.m_segmentIndex         = &segmentIndex;
+  params.m_edgeSafeFraction     = 0.15;
+  params.m_endpointRadiusMeters = 40.0;
+
+  auto approx = gpx_routing::ApproximateGpxTrack(trackPts, params);
 
   if (approx.m_waypoints.size() < 2)
   {
@@ -1626,30 +1693,51 @@ void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gp
     return;
   }
 
+  // Remove any waypoint that falls in a gap between MWM files.
+  // Such points cause an immediate "Internal error" in the router.
+  // Interior points only — start and finish are kept regardless.
+  {
+    auto const & infoGetter = m_callbacks.m_countryInfoGetter();
+    std::vector<m2::PointD> filtered;
+    filtered.reserve(approx.m_waypoints.size());
+    filtered.push_back(approx.m_waypoints.front());
+    for (size_t i = 1; i + 1 < approx.m_waypoints.size(); ++i)
+    {
+      if (!infoGetter.GetRegionCountryId(approx.m_waypoints[i]).empty())
+        filtered.push_back(approx.m_waypoints[i]);
+      else
+        LOG(LWARNING, ("GPX waypoint", i, "at", approx.m_waypoints[i],
+                       "falls in MWM gap — skipped"));
+    }
+    filtered.push_back(approx.m_waypoints.back());
+    if (filtered.size() < approx.m_waypoints.size())
+    {
+      LOG(LINFO, ("MWM gap filter removed",
+                  approx.m_waypoints.size() - filtered.size(), "waypoints"));
+      approx.m_waypoints = std::move(filtered);
+    }
+  }
+
   LOG(LINFO, ("Building route from GPX track: waypoints:", approx.m_waypoints.size(),
               "off-graph sections:", approx.m_offGraph.size()));
 
-  // Clear any existing route points.
   RemoveRoutePoints();
 
-  // Add start.
   RouteMarkData start;
   start.m_pointType = RouteMarkType::Start;
   start.m_position  = approx.m_waypoints.front();
   AddRoutePoint(std::move(start));
 
-  // Add intermediates.
   for (size_t i = 1; i + 1 < approx.m_waypoints.size(); ++i)
   {
     RouteMarkData mid;
     mid.m_pointType         = RouteMarkType::Intermediate;
     mid.m_intermediateIndex = i - 1;
     mid.m_position          = approx.m_waypoints[i];
-    mid.m_isVisible         = false;  // hide intermediate GPX waypoints from the map
+    mid.m_isVisible         = false;
     AddRoutePoint(std::move(mid), false /* reorderIntermediatePoints */);
   }
 
-  // Add finish.
   RouteMarkData finish;
   finish.m_pointType = RouteMarkType::Finish;
   finish.m_position  = approx.m_waypoints.back();

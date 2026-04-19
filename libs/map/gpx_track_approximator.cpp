@@ -40,12 +40,10 @@ std::pair<double, size_t> MaxDeviation(std::vector<m2::PointD> const & pts,
 {
   double maxDev = 0.0;
   size_t worstIdx = startIdx;
-
-  m2::PointD const a = pts[startIdx];
-  m2::PointD const b = pts[endIdx];
+  m2::PointD const a  = pts[startIdx];
+  m2::PointD const b  = pts[endIdx];
   m2::PointD const ab = b - a;
   double const abLen2 = ab.SquaredLength();
-
   for (size_t i = startIdx + 1; i < endIdx; ++i)
   {
     double d;
@@ -62,7 +60,7 @@ std::pair<double, size_t> MaxDeviation(std::vector<m2::PointD> const & pts,
     }
     if (d > maxDev)
     {
-      maxDev = d;
+      maxDev  = d;
       worstIdx = i;
     }
   }
@@ -81,11 +79,25 @@ void Refine(std::vector<m2::PointD> const & track,
     return;
 
   auto const [dev, worstIdx] = MaxDeviation(track, startIdx, endIdx);
-  if (dev <= params.m_deviationThresholdMeters)
+
+  // Dynamic threshold: if caller left m_deviationThresholdMeters at 0,
+  // look up the road rank at this segment's midpoint and use rank-appropriate
+  // threshold. This naturally places more waypoints on paths and fewer on
+  // motorways within the same track.
+  double threshold = params.m_deviationThresholdMeters;
+  if (threshold <= 0.0)
+  {
+    if (params.m_segmentIndex != nullptr)
+      threshold = RoadSegmentIndex::ThresholdForRank(
+          params.m_segmentIndex->NearestRank(track[(startIdx + endIdx) / 2]));
+    else
+      threshold = 18.0;
+  }
+  if (dev <= threshold)
     return;
 
   double const midLen = (lens[startIdx] + lens[endIdx]) * 0.5;
-  size_t const midIdx = PointAtLength(lens, midLen);
+  size_t midIdx = PointAtLength(lens, midLen);
 
   if (midIdx == startIdx || midIdx == endIdx)
   {
@@ -93,12 +105,12 @@ void Refine(std::vector<m2::PointD> const & track,
     return;
   }
 
+  // Graph-blind placement — post-processing pass will adjust if needed.
   waypointIndices.push_back(midIdx);
 
-  // Split remaining budget proportionally by sub-segment length.
-  double const leftLen  = lens[midIdx] - lens[startIdx];
-  double const rightLen = lens[endIdx] - lens[midIdx];
-  double const total    = leftLen + rightLen;
+  double const leftLen   = lens[midIdx] - lens[startIdx];
+  double const rightLen  = lens[endIdx] - lens[midIdx];
+  double const total     = leftLen + rightLen;
   size_t const remaining = budget - 1;
   size_t const leftBudget = (total > 0.0)
       ? static_cast<size_t>(std::round(remaining * leftLen / total))
@@ -111,8 +123,54 @@ void Refine(std::vector<m2::PointD> const & track,
 
 }  // namespace
 
-// Computes total curvature of a track section as the sum of absolute bearing
-// changes between consecutive points (in radians). Straight = 0, zigzag = large.
+// Post-processing pass: for each waypoint in the final list, check if it is
+// safe (projects onto segment interior, not near a junction endpoint) and
+// slide it along the track if needed. Runs at most maxShift*2 IsSafe() calls
+// per waypoint — bounded cost regardless of track length or segment count.
+void PostProcessWaypoints(std::vector<m2::PointD> const & track,
+                          std::vector<size_t> & indices,
+                          GpxApproximationParams const & params,
+                          size_t maxShift = 8)
+{
+  if (params.m_segmentIndex == nullptr)
+    return;
+
+  for (size_t w = 0; w < indices.size(); ++w)
+  {
+    size_t const orig = indices[w];
+    if (params.m_segmentIndex->IsSafe(
+            track[orig],
+            params.m_edgeSafeFraction,
+            params.m_endpointRadiusMeters))
+      continue;
+
+    // Try forward first, then backward.
+    bool found = false;
+    for (size_t delta = 1; delta <= maxShift && !found; ++delta)
+    {
+      size_t const fwd = orig + delta;
+      if (fwd < track.size() &&
+          params.m_segmentIndex->IsSafe(
+              track[fwd], params.m_edgeSafeFraction, params.m_endpointRadiusMeters))
+      {
+        indices[w] = fwd;
+        found = true;
+      }
+      else if (orig >= delta)
+      {
+        size_t const bwd = orig - delta;
+        if (params.m_segmentIndex->IsSafe(
+                track[bwd], params.m_edgeSafeFraction, params.m_endpointRadiusMeters))
+        {
+          indices[w] = bwd;
+          found = true;
+        }
+      }
+    }
+    // If no safe position found, keep original — accuracy over avoidance.
+  }
+}
+
 double SectionCurvature(std::vector<m2::PointD> const & pts, size_t startIdx, size_t endIdx)
 {
   double curvature = 0.0;
@@ -130,7 +188,6 @@ double SectionCurvature(std::vector<m2::PointD> const & pts, size_t startIdx, si
   return curvature;
 }
 
-
 GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track,
                                             GpxApproximationParams const & params)
 {
@@ -145,42 +202,33 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
   auto const lens = BuildCumulativeLengths(track);
   double const totalLen = lens.back();
 
-  // Dynamic waypoint budget: scales with track length (1.5 waypoints per km),
-  // clamped between 20 and 200. Caller can override with explicit non-zero value.
-  size_t const maxWaypoints = (params.m_maxWaypoints > 0)
-      ? params.m_maxWaypoints
-      : static_cast<size_t>(std::max(20.0, totalLen / 1000.0 * 1.5));
-
-  // Dynamic deviation threshold: 20m for short tracks, up to 50m for 100km+ tracks.
-  double const deviationThreshold = (params.m_deviationThresholdMeters > 0.0)
-      ? params.m_deviationThresholdMeters
-      : std::clamp(20.0 + (totalLen / 100000.0) * 30.0, 20.0, 50.0);
-
+  // Budget capped at 100: router silently truncates at 102 total waypoints.
+  // Threshold stays 0 → Refine() uses dynamic rank-based value per segment.
+  size_t const maxWaypoints = (params.m_maxWaypoints > 0) ? params.m_maxWaypoints : 100;
   GpxApproximationParams adjustedParams = params;
-  adjustedParams.m_maxWaypoints = maxWaypoints;
-  adjustedParams.m_deviationThresholdMeters = deviationThreshold;
+  adjustedParams.m_maxWaypoints         = maxWaypoints;
+  // Leave m_deviationThresholdMeters at 0 for dynamic behaviour.
 
   // Phase 1: seed at 0%, 25%, 50%, 75%, 100% by arc length.
+  // Interior seeds are safety-checked for all modes.
   std::vector<size_t> waypointIndices;
   waypointIndices.push_back(0);
   for (double frac : {0.25, 0.50, 0.75})
-    waypointIndices.push_back(PointAtLength(lens, frac * totalLen));
+  {
+    size_t idx = PointAtLength(lens, frac * totalLen);
+    waypointIndices.push_back(idx);
+  }
   waypointIndices.push_back(track.size() - 1);
-
   waypointIndices.erase(std::unique(waypointIndices.begin(), waypointIndices.end()),
                         waypointIndices.end());
 
-  // Phase 2: adaptive refinement.
-  // Budget is distributed by (length x curvature) weight so curvy segments
-  // get proportionally more waypoints than straight ones.
+  // Phase 2: adaptive refinement with curvature-weighted budget.
   std::vector<OffGraphSection> offGraph;
   std::vector<size_t> seeds = waypointIndices;
 
   size_t const refineBudget = (maxWaypoints > waypointIndices.size())
-      ? maxWaypoints - waypointIndices.size()
-      : 0;
+      ? maxWaypoints - waypointIndices.size() : 0;
 
-  // Pre-compute per-segment weights.
   std::vector<double> segWeights;
   segWeights.reserve(seeds.size() - 1);
   double totalWeight = 0.0;
@@ -207,16 +255,44 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
   waypointIndices.erase(std::unique(waypointIndices.begin(), waypointIndices.end()),
                         waypointIndices.end());
 
+  // Graph-aware post-processing: slide any waypoint that lands on or near a
+  // road junction. Runs on the final list only — bounded cost, fast.
+  PostProcessWaypoints(track, waypointIndices, adjustedParams);
+
+  // Re-sort and dedup after sliding (slides are small, order usually preserved).
+  std::sort(waypointIndices.begin(), waypointIndices.end());
+  waypointIndices.erase(std::unique(waypointIndices.begin(), waypointIndices.end()),
+                        waypointIndices.end());
+
   result.m_waypoints.reserve(waypointIndices.size());
   for (size_t idx : waypointIndices)
     result.m_waypoints.push_back(track[idx]);
+
+  // Remove any waypoint that is within kPointEqualityEps (1e-7) of a
+  // previously kept waypoint — not just consecutive pairs. The router's
+  // BuildRoute() checks all pairs O(n²) and silently cancels on any match.
+  // We use 1e-6 for a safe margin above the router's threshold.
+  {
+    double const kDedupEps = 1e-6;
+    std::vector<m2::PointD> deduped;
+    deduped.reserve(result.m_waypoints.size());
+    for (auto const & wp : result.m_waypoints)
+    {
+      bool duplicate = false;
+      for (auto const & kept : deduped)
+        if (wp.EqualDxDy(kept, kDedupEps)) { duplicate = true; break; }
+      if (!duplicate)
+        deduped.push_back(wp);
+    }
+    result.m_waypoints = std::move(deduped);
+  }
 
   result.m_offGraph = std::move(offGraph);
 
   LOG(LINFO, ("GPX approximation: track points:", track.size(),
               "waypoints:", result.m_waypoints.size(),
               "max budget:", maxWaypoints,
-              "threshold:", deviationThreshold, "m",
+              "dynamic-threshold:", (params.m_segmentIndex != nullptr ? "yes" : "no"),
               "off-graph sections:", result.m_offGraph.size()));
 
   return result;

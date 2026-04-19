@@ -56,6 +56,8 @@ public class RoutingPlanController extends ToolbarController
   @NonNull
   private final View mDrivingOptionsBtnContainer;
 
+  // GPX waypoint review UI
+
   @NonNull
   private final View.OnLayoutChangeListener mDriverOptionsLayoutListener;
 
@@ -104,6 +106,9 @@ public class RoutingPlanController extends ToolbarController
     mRoutingBottomMenuController = RoutingBottomMenuController.newInstance(requireActivity(), mFrame, listener);
 
     mDrivingOptionsBtnContainer = mFrame.findViewById(R.id.driving_options_btn_container);
+
+    // GPX review banner
+
     View btn = mDrivingOptionsBtnContainer.findViewById(R.id.driving_options_btn);
     mDrivingOptionsImage = mFrame.findViewById(R.id.driving_options_btn_img);
 
@@ -314,7 +319,6 @@ public class RoutingPlanController extends ToolbarController
     MaterialTextView title = mDrivingOptionsBtnContainer.findViewById(R.id.driving_options_btn_title);
     title.setText(hasAnyOptions ? R.string.change_driving_options_btn : R.string.define_to_avoid_btn);
   }
-
   public void hideDrivingOptionsView()
   {
     UiUtils.hide(mDrivingOptionsBtnContainer);

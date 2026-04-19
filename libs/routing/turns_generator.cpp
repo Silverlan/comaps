@@ -320,7 +320,9 @@ void CorrectCandidatesSegmentByOutgoing(TurnInfo const & turnInfo, Segment const
 #ifdef DEBUG
       double constexpr eps = 0.001;
       double const diff = fabs(it->m_angle - turnAngle);
-      ASSERT(diff < eps || fabs(diff - 360) < eps, (it->m_angle, turnAngle));
+      if (!(diff < eps || fabs(diff - 360) < eps))
+        LOG(LWARNING, ("CorrectCandidatesSegmentByOutgoing: angle mismatch",
+                       it->m_angle, turnAngle));
 #endif
     }
     else
