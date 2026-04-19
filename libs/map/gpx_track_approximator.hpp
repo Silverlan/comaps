@@ -23,8 +23,13 @@ struct RoadSegment
 // Provides per-point rank lookup for dynamic threshold and endpoint safety.
 struct RoadSegmentIndex
 {
-  std::vector<RoadSegment> m_segments;
-  std::vector<m2::PointD>  m_endpoints;  // sorted by x, deduplicated
+  struct RoadEndpoint
+  {
+    m2::PointD m_pt;
+    uint8_t    m_rank = 0;
+  };
+  std::vector<RoadSegment>  m_segments;
+  std::vector<RoadEndpoint> m_endpoints;  // sorted by x, deduplicated
 
   // Deviation threshold by rank — higher roads need coarser thresholds.
   static double ThresholdForRank(uint8_t rank)
@@ -45,12 +50,12 @@ struct RoadSegmentIndex
   {
     switch (rank)
     {
-    case 0: case 1: case 2: case 3: return 10.0;
-    case 4:                         return 20.0;
-    case 5:                         return 25.0;
-    case 6:                         return 35.0;
-    case 7:                         return 50.0;
-    default:                        return 20.0;
+    case 0: case 1: case 2: case 3: return 15.0;   // track/path/service
+    case 4:                         return 25.0;   // unclassified/living_street
+    case 5:                         return 35.0;   // residential
+    case 6:                         return 60.0;   // primary/secondary/tertiary
+    case 7:                         return 150.0;  // motorway/trunk: large interchange geometry
+    default:                        return 25.0;
     }
   }
 
@@ -116,16 +121,21 @@ struct RoadSegmentIndex
     if (m_segments.empty())
       return true;
 
-    // Only check endpoint proximity — the t-value check caused waypoints
-    // to be placed inside roundabouts and on ramp segments, crashing the router.
-    // Endpoint proximity alone correctly avoids junction nodes.
-    double const epRadius = endpointRadiusMeters;
-    double const xTol = mercator::MetersToMercator(epRadius);
+    // Check each endpoint using a rank-scaled radius.
+    // High-rank roads (motorways, trunk) have large interchange geometry
+    // and need a much wider avoidance zone than minor roads.
+    // The passed endpointRadiusMeters is used as a baseline for rank 5;
+    // lower/higher ranks scale down/up from there.
+    // Use the maximum possible radius for the x-scan window so we never
+    // miss a nearby endpoint due to early break with a smaller radius.
+    static double constexpr kMaxEndpointRadius = 150.0;
+    double const xScan = mercator::MetersToMercator(kMaxEndpointRadius);
     for (auto const & ep : m_endpoints)
     {
-      if (ep.x < pt.x - xTol) continue;
-      if (ep.x > pt.x + xTol) break;
-      if (mercator::DistanceOnEarth(ep, pt) < epRadius)
+      if (ep.m_pt.x < pt.x - xScan) continue;
+      if (ep.m_pt.x > pt.x + xScan) break;
+      double const epRadius = EndpointRadiusForRank(ep.m_rank);
+      if (mercator::DistanceOnEarth(ep.m_pt, pt) < epRadius)
         return false;
     }
     return true;

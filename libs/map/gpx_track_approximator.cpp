@@ -128,7 +128,7 @@ void Refine(std::vector<m2::PointD> const & track,
 void PostProcessWaypoints(std::vector<m2::PointD> const & track,
                           std::vector<size_t> & indices,
                           GpxApproximationParams const & params,
-                          size_t maxShift = 8)
+                          size_t maxShift = 20)
 {
   if (params.m_segmentIndex == nullptr)
     return;
@@ -282,10 +282,18 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
           result.m_waypoints[i]);
       uint32_t const next = adjustedParams.m_segmentIndex->NearestFeatureId(
           result.m_waypoints[i + 1]);
-      // Only prune if all three resolve to the same known feature.
+      // Only prune if all three resolve to the same known feature,
+      // AND the neighbors are themselves safe (not at junctions).
+      // This prevents pruning from exposing a junction-unsafe position.
       bool const redundant = (prev != UINT32_MAX && cur != UINT32_MAX &&
                               next != UINT32_MAX && prev == cur && cur == next);
-      if (!redundant)
+      bool const prevSafe = adjustedParams.m_segmentIndex->IsSafe(
+          result.m_waypoints[i - 1], adjustedParams.m_edgeSafeFraction,
+          adjustedParams.m_endpointRadiusMeters);
+      bool const nextSafe = adjustedParams.m_segmentIndex->IsSafe(
+          result.m_waypoints[i + 1], adjustedParams.m_edgeSafeFraction,
+          adjustedParams.m_endpointRadiusMeters);
+      if (!redundant || !prevSafe || !nextSafe)
         pruned.push_back(result.m_waypoints[i]);
     }
     pruned.push_back(result.m_waypoints.back());
