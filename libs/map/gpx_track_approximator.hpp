@@ -17,14 +17,33 @@ struct RoadSegment
   m2::PointD m_b;
   uint8_t    m_rank = 0;      // ftypes::IsWayChecker::SearchRank
   uint32_t   m_featureId = 0; // OSM feature index for same-road detection
+  bool       m_isLink = false; // highway=*_link (ramp/connector)
 };
 
 // Road segments and endpoints near the track.
 // Provides per-point rank lookup for dynamic threshold and endpoint safety.
 struct RoadSegmentIndex
 {
-  std::vector<RoadSegment> m_segments;
-  std::vector<m2::PointD>  m_endpoints;  // sorted by x, deduplicated
+  struct RoadEndpoint
+  {
+    m2::PointD m_pt;
+    uint8_t    m_maxRank = 0;  // max rank of all segments meeting at this node
+  };
+
+  std::vector<RoadSegment>  m_segments;
+  std::vector<RoadEndpoint> m_endpoints;  // sorted by pt.x, deduplicated
+
+  // Avoidance radius by rank — larger roads need bigger radii because
+  // router graph nodes can be further from our feature geometry.
+  // Minor paths (rank 3-4) use small radii to preserve winding track accuracy.
+  static double EndpointRadiusForRank(uint8_t rank)
+  {
+    if (rank >= 7) return 60.0;  // motorway/trunk interchange
+    if (rank >= 6) return 45.0;  // primary/secondary
+    if (rank >= 5) return 30.0;  // tertiary/unclassified
+    if (rank >= 4) return 10.0;  // service/track
+    return 4.0;                  // footway/path/cycleway
+  }
 
   // Deviation threshold by rank — higher roads need coarser thresholds.
   static double ThresholdForRank(uint8_t rank)
@@ -40,18 +59,34 @@ struct RoadSegmentIndex
     }
   }
 
-  // Endpoint avoidance radius by rank.
-  static double EndpointRadiusForRank(uint8_t rank)
+
+
+  // Projects pt onto the nearest non-link segment within searchRadiusMeters.
+  // Returns the projected point, which is centered on the road geometry.
+  // Falls back to pt itself if no segment found.
+  m2::PointD NearestProjection(m2::PointD const & pt,
+                               double searchRadiusMeters = 30.0) const
   {
-    switch (rank)
+    if (m_segments.empty())
+      return pt;
+    double const xSearch = mercator::MetersToMercator(searchRadiusMeters);
+    double bestDist = std::numeric_limits<double>::max();
+    m2::PointD bestProj = pt;
+    for (auto const & seg : m_segments)
     {
-    case 0: case 1: case 2: case 3: return 10.0;
-    case 4:                         return 20.0;
-    case 5:                         return 25.0;
-    case 6:                         return 35.0;
-    case 7:                         return 50.0;
-    default:                        return 20.0;
+      if (seg.m_isLink) continue;  // skip ramps/connectors
+      if (seg.m_a.x < pt.x - xSearch && seg.m_b.x < pt.x - xSearch) continue;
+      if (seg.m_a.x > pt.x + xSearch && seg.m_b.x > pt.x + xSearch) continue;
+      m2::PointD const ab = seg.m_b - seg.m_a;
+      double const len2 = ab.SquaredLength();
+      if (len2 < 1e-18) continue;
+      m2::PointD const ap = pt - seg.m_a;
+      double const t = std::clamp((ap.x * ab.x + ap.y * ab.y) / len2, 0.1, 0.9);
+      m2::PointD const proj = seg.m_a + ab * t;
+      double const dist = mercator::DistanceOnEarth(pt, proj);
+      if (dist < bestDist) { bestDist = dist; bestProj = proj; }
     }
+    return bestProj;
   }
 
   // Returns feature ID of nearest segment, or UINT32_MAX if none found.
@@ -119,13 +154,14 @@ struct RoadSegmentIndex
     // Only check endpoint proximity — the t-value check caused waypoints
     // to be placed inside roundabouts and on ramp segments, crashing the router.
     // Endpoint proximity alone correctly avoids junction nodes.
-    double const epRadius = endpointRadiusMeters;
-    double const xTol = mercator::MetersToMercator(epRadius);
+    // Scan window covers the largest possible radius (rank 7 = 60m).
+    double const xTol = mercator::MetersToMercator(60.0);
     for (auto const & ep : m_endpoints)
     {
-      if (ep.x < pt.x - xTol) continue;
-      if (ep.x > pt.x + xTol) break;
-      if (mercator::DistanceOnEarth(ep, pt) < epRadius)
+      if (ep.m_pt.x < pt.x - xTol) continue;
+      if (ep.m_pt.x > pt.x + xTol) break;
+      double const radius = EndpointRadiusForRank(ep.m_maxRank);
+      if (mercator::DistanceOnEarth(ep.m_pt, pt) < radius)
         return false;
     }
     return true;

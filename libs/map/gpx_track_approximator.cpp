@@ -282,10 +282,13 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
           result.m_waypoints[i]);
       uint32_t const next = adjustedParams.m_segmentIndex->NearestFeatureId(
           result.m_waypoints[i + 1]);
-      // Only prune if all three resolve to the same known feature.
-      bool const redundant = (prev != UINT32_MAX && cur != UINT32_MAX &&
+      // Prune if redundant (all three on same road) or odd-one-out
+      // (neighbors agree on road, this waypoint is on a different one).
+      bool const allSame   = (prev != UINT32_MAX && cur != UINT32_MAX &&
                               next != UINT32_MAX && prev == cur && cur == next);
-      if (!redundant)
+      bool const oddOneOut = (prev != UINT32_MAX && cur != UINT32_MAX &&
+                              next != UINT32_MAX && prev == next && cur != prev);
+      if (!allSame && !oddOneOut)
         pruned.push_back(result.m_waypoints[i]);
     }
     pruned.push_back(result.m_waypoints.back());
@@ -294,6 +297,36 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
       LOG(LINFO, ("Same-road pruning removed",
                   result.m_waypoints.size() - pruned.size(), "waypoints"));
       result.m_waypoints = std::move(pruned);
+    }
+  }
+
+
+  // Junction-proximity removal: remove any interior waypoint that sits
+  // within endpointRadiusMeters of a road endpoint (junction node).
+  // The router snaps such waypoints to the junction, causing detours.
+  // We simply drop them — accuracy loss is minimal since junctions are
+  // where roads naturally guide the router anyway.
+  if (adjustedParams.m_segmentIndex != nullptr && result.m_waypoints.size() > 2)
+  {
+    std::vector<m2::PointD> filtered;
+    filtered.reserve(result.m_waypoints.size());
+    filtered.push_back(result.m_waypoints.front());
+    size_t removed = 0;
+    for (size_t i = 1; i + 1 < result.m_waypoints.size(); ++i)
+    {
+      if (adjustedParams.m_segmentIndex->IsSafe(
+              result.m_waypoints[i],
+              adjustedParams.m_edgeSafeFraction,
+              adjustedParams.m_endpointRadiusMeters))
+        filtered.push_back(result.m_waypoints[i]);
+      else
+        ++removed;
+    }
+    filtered.push_back(result.m_waypoints.back());
+    if (removed > 0)
+    {
+      LOG(LINFO, ("Junction-proximity removal: dropped", removed, "waypoints"));
+      result.m_waypoints = std::move(filtered);
     }
   }
 
@@ -315,6 +348,7 @@ GpxApproximationResult ApproximateGpxTrack(std::vector<m2::PointD> const & track
     }
     result.m_waypoints = std::move(deduped);
   }
+
 
   LOG(LINFO, ("GPX approximation: track points:", track.size(),
               "waypoints:", result.m_waypoints.size(),

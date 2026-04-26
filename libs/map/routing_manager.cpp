@@ -1653,28 +1653,49 @@ void RoutingManager::BuildRouteFromGpxTrack(kml::MultiGeometry::LineT const & gp
           checker.GetSearchRank(feature::TypesHolder(ft).GetBestType()));
       // Include rank 3+ (track/service and above).
       // Rank 0-2 (non-road, footway, cycleway) excluded.
-      if (rank < 3)
-        return;
       ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
       size_t const n = ft.GetPointsCount();
       if (n < 2)
         return;
+      // Always collect endpoints for all roads — minor roads and ramps
+      // form junction nodes that the router uses, so we need them for
+      // IsSafe() even if we exclude their segments from threshold logic.
+      segmentIndex.m_endpoints.push_back({ft.GetPoint(0), rank});
+      segmentIndex.m_endpoints.push_back({ft.GetPoint(n - 1), rank});
+      // Only add segments for rank 3+ roads (used for deviation thresholds
+      // and same-road pruning — minor roads would skew these).
+      if (rank < 3)
+        return;
+      bool const isLink = ftypes::IsLinkChecker::Instance()(ft);
       for (size_t i = 0; i + 1 < n; ++i)
       {
-        segmentIndex.m_segments.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), rank, ft.GetID().m_index});
-        segmentIndex.m_endpoints.push_back(ft.GetPoint(i));
-        segmentIndex.m_endpoints.push_back(ft.GetPoint(i + 1));
+        segmentIndex.m_segments.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), rank, ft.GetID().m_index, isLink});
+        segmentIndex.m_endpoints.push_back({ft.GetPoint(i), rank});
+        segmentIndex.m_endpoints.push_back({ft.GetPoint(i + 1), rank});
       }
     },
     trackRect, scales::GetUpperScale());
 
     // Sort endpoints by x for fast early-out in IsSafe().
+    // Sort by x for fast scan in IsSafe(). For duplicate positions keep
+    // the highest rank (most significant road at that junction node).
     std::sort(segmentIndex.m_endpoints.begin(), segmentIndex.m_endpoints.end(),
-      [](m2::PointD const & a, m2::PointD const & b)
-      { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-    segmentIndex.m_endpoints.erase(
-      std::unique(segmentIndex.m_endpoints.begin(), segmentIndex.m_endpoints.end()),
-      segmentIndex.m_endpoints.end());
+      [](gpx_routing::RoadSegmentIndex::RoadEndpoint const & a,
+         gpx_routing::RoadSegmentIndex::RoadEndpoint const & b)
+      { return a.m_pt.x < b.m_pt.x || (a.m_pt.x == b.m_pt.x && a.m_pt.y < b.m_pt.y); });
+    // Merge duplicates: keep max rank for each unique coordinate.
+    {
+      auto & eps = segmentIndex.m_endpoints;
+      size_t w = 0;
+      for (size_t r = 0; r < eps.size(); ++r)
+      {
+        if (w > 0 && eps[r].m_pt.EqualDxDy(eps[w-1].m_pt, 1e-9))
+          eps[w-1].m_maxRank = std::max(eps[w-1].m_maxRank, eps[r].m_maxRank);
+        else
+          eps[w++] = eps[r];
+      }
+      eps.resize(w);
+    }
 
     LOG(LINFO, ("GPX segment index: segments:", segmentIndex.m_segments.size(),
                 "endpoints:", segmentIndex.m_endpoints.size()));
